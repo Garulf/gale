@@ -56,7 +56,7 @@ fn read_metric(device: &dyn NvmlDevice, metric: Metric) -> Option<f64> {
         Metric::Vram => device.memory().map(|(used, _)| used),
         Metric::VramPct => device
             .memory()
-            .and_then(|(used, total)| (total > 0.0).then(|| used / total * 100.0)),
+            .and_then(|(used, total)| (total > 0.0).then_some(used / total * 100.0)),
         Metric::Clock => device.clocks().map(|(g, _)| g),
         Metric::MemClock => device.clocks().map(|(_, m)| m),
         Metric::Power => device.power_watts(),

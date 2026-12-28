@@ -1,4 +1,8 @@
+mod client;
+mod mcp;
+
 use clap::{Parser, Subcommand};
+use client::{encode_id_path, encode_segment, GaleClient};
 use gale_core::config::GaleConfig;
 use serde_json::Value;
 
@@ -22,10 +26,19 @@ struct Cli {
 enum Command {
     Status,
     Inventory,
-    Set { id: String, pct: f64 },
-    Release { id: String },
-    Profile { name: String },
+    Set {
+        id: String,
+        pct: f64,
+    },
+    Release {
+        id: String,
+    },
+    Profile {
+        name: String,
+    },
     Config,
+    /// Serve the daemon's API to AI agents as an MCP server on stdio
+    Mcp,
 }
 
 fn main() {
@@ -38,99 +51,47 @@ fn main() {
 }
 
 fn run(cli: &Cli) -> Result<(), String> {
+    let client = GaleClient::new(&cli.url, cli.api_key.as_deref());
     match &cli.command {
         Command::Status => {
-            let status: Value = get_json(cli, "/api/status")?;
+            let status: Value = client.get("/api/status")?;
             print!("{}", render_status(&status));
             Ok(())
         }
         Command::Inventory => {
-            let inventory: Value = get_json(cli, "/api/inventory")?;
+            let inventory: Value = client.get("/api/inventory")?;
             print!("{}", render_inventory(&inventory));
             Ok(())
         }
-        Command::Set { id, pct } => send(
-            cli,
-            "PUT",
-            &format!("/api/controls/{}", encode_id_path(id)),
-            Some(serde_json::json!({ "duty": pct })),
-        ),
-        Command::Release { id } => send(
-            cli,
-            "DELETE",
-            &format!("/api/controls/{}", encode_id_path(id)),
-            None,
-        ),
-        Command::Profile { name } => send(
-            cli,
-            "POST",
-            &format!("/api/profiles/{}/activate", encode_segment(name)),
-            None,
-        ),
+        Command::Set { id, pct } => client
+            .send(
+                "PUT",
+                &format!("/api/controls/{}", encode_id_path(id)),
+                Some(serde_json::json!({ "duty": pct })),
+            )
+            .map(drop),
+        Command::Release { id } => client
+            .send(
+                "DELETE",
+                &format!("/api/controls/{}", encode_id_path(id)),
+                None,
+            )
+            .map(drop),
+        Command::Profile { name } => client
+            .send(
+                "POST",
+                &format!("/api/profiles/{}/activate", encode_segment(name)),
+                None,
+            )
+            .map(drop),
+        Command::Mcp => mcp::serve(client),
         Command::Config => {
             let config: GaleConfig =
-                serde_json::from_value(get_json(cli, "/api/config")?).map_err(|e| e.to_string())?;
+                serde_json::from_value(client.get("/api/config")?).map_err(|e| e.to_string())?;
             print!("{}", config.to_toml().map_err(|e| e.to_string())?);
             Ok(())
         }
     }
-}
-
-fn encode_segment(segment: &str) -> String {
-    let mut out = String::with_capacity(segment.len());
-    for byte in segment.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(byte as char)
-            }
-            other => out.push_str(&format!("%{other:02X}")),
-        }
-    }
-    out
-}
-
-fn encode_id_path(id: &str) -> String {
-    id.split('/')
-        .map(encode_segment)
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-fn request(cli: &Cli, method: &str, path: &str) -> ureq::Request {
-    let mut req = ureq::request(method, &format!("{}{path}", cli.url));
-    if let Some(key) = &cli.api_key {
-        req = req.set("X-Api-Key", key);
-    }
-    req
-}
-
-fn describe(error: ureq::Error) -> String {
-    match error {
-        ureq::Error::Status(code, response) => {
-            let body = response
-                .into_string()
-                .unwrap_or_else(|_| "<unreadable body>".to_string());
-            format!("{code}: {body}")
-        }
-        other => other.to_string(),
-    }
-}
-
-fn get_json(cli: &Cli, path: &str) -> Result<Value, String> {
-    request(cli, "GET", path)
-        .call()
-        .map_err(describe)?
-        .into_json()
-        .map_err(|e| e.to_string())
-}
-
-fn send(cli: &Cli, method: &str, path: &str, body: Option<Value>) -> Result<(), String> {
-    let req = request(cli, method, path);
-    let result = match body {
-        Some(json) => req.send_json(json),
-        None => req.call(),
-    };
-    result.map(|_| ()).map_err(describe)
 }
 
 fn render_status(status: &Value) -> String {
@@ -226,21 +187,6 @@ mod tests {
             text,
             "sensors:\n  a/t  n/a\n  b/t  45.5\ncontrols:\n  p1  42.0%\n  p2  70.0% (manual)\n"
         );
-    }
-
-    #[test]
-    fn encode_id_path_percent_encodes_each_segment_and_keeps_slashes() {
-        assert_eq!(
-            encode_id_path("hwmon/nct6798/pwm 1"),
-            "hwmon/nct6798/pwm%201"
-        );
-        assert_eq!(encode_id_path("a/b#c"), "a/b%23c");
-    }
-
-    #[test]
-    fn encode_segment_percent_encodes_reserved_characters() {
-        assert_eq!(encode_segment("quiet profile"), "quiet%20profile");
-        assert_eq!(encode_segment("plain-name_1.2~3"), "plain-name_1.2~3");
     }
 
     #[test]
