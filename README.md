@@ -325,6 +325,39 @@ is guarded by its own token:
 | GET    | `/api/webhook-url/:name`  | Full POST URL for a webhook sensor, built from the request's Host header |
 | GET    | `/api/ws`                 | WebSocket stream of live sensor/control state |
 
+### AI agents
+
+`gale mcp` offers the same API to AI agents as an
+[MCP](https://modelcontextprotocol.io) server over stdio. An agent can read sensors,
+build and switch profiles, set fan duties and limits, and run calibrations. In
+Claude Code:
+
+```sh
+claude mcp add gale -- gale mcp
+```
+
+Other clients take the same command, usually as JSON. The daemon can be on another
+machine:
+
+```json
+{
+  "mcpServers": {
+    "gale": {
+      "command": "gale",
+      "args": ["mcp"],
+      "env": {
+        "GALE_URL": "http://desktop.lan:5250",
+        "GALE_API_KEY": "only-if-the-daemon-has-one"
+      }
+    }
+  }
+}
+```
+
+The agent gets the same control over your fans as the web UI. Tools that only read,
+and tools that overwrite or delete, are marked as such so your client can ask before
+running them.
+
 ## Hardware support
 
 | Family | Status |
