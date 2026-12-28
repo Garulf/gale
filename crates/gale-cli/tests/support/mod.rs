@@ -115,11 +115,14 @@ impl Agent {
             .unwrap_or_default()
     }
 
-    /// Ok carries the text of a successful call, Err the text of a tool error.
+    /// Ok carries the text of a successful call, Err the text of a failed one.
     pub async fn try_call(&self, tool: &'static str, arguments: Value) -> Result<String, String> {
         let mut params = CallToolRequestParams::new(tool);
         params.arguments = arguments.as_object().cloned();
-        let result = self.client.call_tool(params).await.unwrap();
+        let result = match self.client.call_tool(params).await {
+            Ok(result) => result,
+            Err(error) => return Err(error.to_string()),
+        };
         let text = result
             .content
             .iter()

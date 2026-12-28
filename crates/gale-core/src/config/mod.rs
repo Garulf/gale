@@ -52,7 +52,6 @@ pub struct GaleConfig {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ControlSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_duty: Option<f64>,

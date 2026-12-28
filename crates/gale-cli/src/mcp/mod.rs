@@ -210,7 +210,7 @@ impl GaleMcp {
     /// Set a fan's duty limits in percent, for every profile. Replaces all four: requests below stop_duty stop the fan, start_duty is the least that starts it from standstill, min_duty and max_duty bound it. Current values are under controls in get_config.
     #[tool(annotations(read_only_hint = false, destructive_hint = false))]
     async fn set_fan_limits(&self, Parameters(fan): Parameters<FanLimits>) -> ToolResult {
-        self.put(hardware_path("control-settings", &fan.id), fan.limits)
+        self.put(hardware_path("control-settings", &fan.id), fan.settings())
             .await
     }
 

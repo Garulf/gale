@@ -227,6 +227,30 @@ async fn a_rejected_edit_changes_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn misspelled_arguments_are_refused_instead_of_ignored() {
+    let (daemon, agent) = desk().await;
+    let before = daemon.host.config();
+
+    for (tool, arguments, typo) in [
+        (
+            "edit_profile",
+            json!({"name": "main", "curves": {}}),
+            "curves",
+        ),
+        (
+            "set_fan_limits",
+            json!({"id": "desk/pwm1", "minimum": 20.0}),
+            "minimum",
+        ),
+    ] {
+        let error = agent.try_call(tool, arguments).await.unwrap_err();
+        assert!(error.contains(typo), "{error}");
+    }
+
+    assert_eq!(daemon.host.config(), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn editing_an_unknown_profile_names_the_ones_that_exist() {
     let (_daemon, agent) = desk().await;
     let error = agent
