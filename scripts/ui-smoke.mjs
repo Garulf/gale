@@ -386,6 +386,55 @@ async function main() {
       await waitForSensorRow(page, SENSOR_LABEL, SENSOR_VALUE_TEXT, 5000);
     });
 
+    await record("sensor history shows the current reading and restores focus on Escape", async () => {
+      const sensor = `[data-card-id="${TEMP1}"] button.label`;
+      await page.click(sensor);
+      await page.waitForSelector("dialog[open]", { timeout: 3000 });
+      assert(await page.$eval("dialog dd", (el) => el.textContent === "45.0°C"), "incorrect current temperature");
+      await page.keyboard.press("Escape");
+      await page.waitForSelector("dialog", { hidden: true, timeout: 3000 });
+      assert(await page.$eval(sensor, (el) => el === document.activeElement), "history did not restore focus");
+    });
+
+    await record("dashboard search and section filters keep the system overview stable", async () => {
+      const overview = await page.$eval(".stats", (el) => el.innerText);
+      const search = 'input[aria-label="Search dashboard"]';
+      await page.type(search, "cputin");
+      deepStrictEqual(
+        await page.$$eval("[data-card-id]", (cards) => cards.map((card) => card.dataset.cardId)),
+        [TEMP1],
+      );
+      deepStrictEqual(await page.$eval(".stats", (el) => el.innerText), overview);
+      await page.click(".filters button:nth-child(3)");
+      await page.waitForSelector(".empty-results", { timeout: 3000 });
+      await page.click(".empty-results button");
+      await page.waitForSelector(".card.control", { timeout: 3000 });
+      assert(await page.$eval(search, (el) => el === document.activeElement && !el.value), "reset did not return focus to the empty search field");
+    });
+
+    await record("phone layout can isolate fans and return to all readings", async () => {
+      try {
+        await page.setViewport({ width: 360, height: 780 });
+        const card = `[data-card-id="${TEMP1}"]`;
+        await page.waitForSelector(`${card} .spark`, { timeout: 10000 });
+        assert(
+          await page.$eval(card, (el) => {
+            const unit = el.querySelector(".unit").getBoundingClientRect();
+            const value = el.querySelector(".value").getBoundingClientRect();
+            return unit.bottom <= value.bottom && unit.left >= value.right;
+          }),
+          "temperature unit wrapped after history appeared",
+        );
+        await page.click(".filters button:nth-child(3)");
+        await page.waitForSelector(".card.control", { timeout: 3000 });
+        assert(!(await page.$(".temp-card")), "sensor cards remained in Fans");
+        assert(await page.$eval(".dashboard", (el) => el.scrollWidth <= el.clientWidth), "dashboard overflows on mobile");
+      } finally {
+        await page.setViewport({ width: 1600, height: 1000 });
+        await page.click(".filters button:first-child");
+      }
+    });
+
     await record(
       "dashboard edit mode hides a sensor card and Show brings it back",
       async () => {

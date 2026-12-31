@@ -163,3 +163,23 @@ test('connectionNote keeps the receipt time of the last sample and stays blank w
   assert.match(connectionNote('offline', null), /unreachable/);
   assert.equal(connectionNote('loaded', at), '');
 });
+
+import { filterCards } from '../src/lib/dashboard.js';
+
+test('dashboard search matches labels, device IDs, sensor kinds and assigned curves in inventory order', () => {
+  const cpu = { id: 'hwmon/it8792/pwm1', label: 'CPU fan', device: 'it8792', curveName: 'quiet' };
+  const gpu = { id: 'nvidia/0/clock', label: 'Graphics', device: 'nvidia gpu 0', kind: 'clock' };
+  const cards = [cpu, gpu];
+  assert.deepEqual(filterCards(cards, '  '), cards);
+  assert.deepEqual(filterCards(cards, ' QUIET   cpu '), [cpu]);
+  assert.deepEqual(filterCards(cards, 'hwmon/it8792'), [cpu]);
+  assert.deepEqual(filterCards(cards, 'gpu clock'), [gpu]);
+  assert.deepEqual(filterCards(cards, 'cpu gpu'), []);
+});
+
+test('search leaves hidden cards out until customization is open', () => {
+  const cards = [{ label: 'CPU', hidden: true }];
+  assert.deepEqual(filterCards(cards, ''), []);
+  assert.deepEqual(filterCards(cards, 'cpu'), []);
+  assert.deepEqual(filterCards(cards, 'cpu', true), cards);
+});
