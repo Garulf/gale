@@ -1,5 +1,7 @@
 <script>
-  import { onMount } from 'svelte';
+  import { tick, untrack } from 'svelte';
+  import Icon from '../lib/components/Icon.svelte';
+  import SensorCard from '../lib/components/SensorCard.svelte';
   import { snapshot, snapshotAt, connected, connectionLost } from '../lib/store.js';
   import { getInventory, setControl, releaseControl, putDashboardUi } from '../lib/api.js';
   import { warnings, refreshWarnings } from '../lib/warnings.js';
@@ -8,10 +10,10 @@
   import { virtualName, sensorLabel } from '../lib/sensors.js';
   import { tachSensorFor } from '../lib/tach.js';
   import { curvePaths, curveScale, evalCurve, curvePoints, createAxisHold, clamp } from '../lib/curveMath.js';
-  import { dashboardState, unassignedControls, timedSparklinePath, shortDevice, overview, trendArrow, temperatureUnit, chartCurve, spinPeriodSeconds, metricSensors, sensorKindFor, connectionNote } from '../lib/dashboard.js';
+  import { filterCards, dashboardState, unassignedControls, timedSparklinePath, shortDevice, overview, trendArrow, temperatureUnit, chartCurve, spinPeriodSeconds, metricSensors, sensorKindFor, connectionNote } from '../lib/dashboard.js';
   import { openInGraph, page } from '../lib/page.js';
   import { HISTORY_WINDOW_MS } from '../lib/history.js';
-  import { isCombineType, nodeIdForCurveRef, deviceOf } from '../lib/graph/ids.js';
+  import { isCombineType, nodeIdForCurveRef, controlNodeId, deviceOf } from '../lib/graph/ids.js';
   import { sensorDisplay, fallbackCurveIds, fallbackControlIds } from '../lib/graph/liveValues.js';
   import { axisMark } from '../lib/units.js';
 
@@ -22,11 +24,38 @@
 
   let inventory = $state(null);
   let editing = $state(false);
+  let saving = $state(false);
+  let section = $state('All');
+  let query = $state('');
+  let searchInput = $state();
+  let tools = $state();
+
+  async function selectSection(name) {
+    section = name;
+    if (name !== 'All' && window.matchMedia('(max-width: 720px)').matches) {
+      await tick();
+      tools?.scrollIntoView({ block: 'start' });
+    }
+  }
+
+  function clearFilters() {
+    section = 'All';
+    query = '';
+    searchInput.focus();
+  }
+
+  function inSection(name) {
+    return section === 'All' || section === name;
+  }
+
   let error = $state('');
   let inventoryError = $state('');
   let hiddenIds = $derived(($daemonConfig && $daemonConfig.ui && $daemonConfig.ui.dashboard && $daemonConfig.ui.dashboard.hidden) || []);
 
   async function setHidden(id, hidden) {
+    if (saving) return;
+    saving = true;
+    error = '';
     const next = hiddenIds.filter((entry) => entry !== id);
     if (hidden) next.push(id);
     try {
@@ -34,8 +63,11 @@
       await refreshConfig();
     } catch (err) {
       error = err.message;
+    } finally {
+      saving = false;
     }
   }
+
   let pending = $state({});
   let drafts = $state({});
 
@@ -48,7 +80,10 @@
     }
   }
 
-  onMount(loadInventory);
+  loadInventory();
+  $effect(() => {
+    if ($connected && untrack(() => inventoryError)) loadInventory();
+  });
 
   let state = $derived(dashboardState({ inventory, inventoryError, hasSnapshot: Boolean($snapshot), connected: $connected, connectionLost: $connectionLost }));
   let known = $derived(state === 'loaded' || state === 'stale');
@@ -88,22 +123,21 @@
     }));
     return [...hardware, ...virtual].map((sensor) => {
       const value = values[sensor.id] ?? null;
-      const samples = history.get(sensor.id);
-      const delta = history.delta(sensor.id);
       const timed = history.samples(sensor.id);
+      const delta = history.delta(sensor.id);
       return {
         ...sensor,
         value,
         text: fmtTemp(value),
         hot: sensor.unit === '°C' && value !== null && value >= 60,
         spark: timedSparklinePath(timed, now, HISTORY_WINDOW_MS, 120, 36, MIN_SPARK_SPAN_MS),
-        trend: samples.length > 1 ? trendArrow(delta) : '',
-        trendText: samples.length > 1 ? `${delta > 0 ? '+' : ''}${delta.toFixed(1)}° over the last ${Math.round(samples.length * 5 / 60) || 1} min` : 'collecting history',
+        trend: timed.length > 1 ? trendArrow(delta) : '',
+        trendText: timed.length > 1 ? `${delta > 0 ? '+' : ''}${delta.toFixed(1)}${sensor.unit} since the first sample` : '',
         hidden: hiddenIds.includes(sensor.id),
       };
     });
   });
-  let temps = $derived(editing ? allTemps : allTemps.filter((sensor) => !sensor.hidden));
+  let temps = $derived(inSection('Temperatures') ? filterCards(allTemps, query, editing) : []);
 
   let allMetrics = $derived.by(() => {
     if (!inventory) return [];
@@ -119,7 +153,7 @@
       };
     });
   });
-  let metrics = $derived(editing ? allMetrics : allMetrics.filter((metric) => !metric.hidden));
+  let metrics = $derived(inSection('Metrics') ? filterCards(allMetrics, query, editing) : []);
 
   function curveFor(control) {
     if (!profile) return null;
@@ -212,23 +246,33 @@
       };
     });
   });
-  let fans = $derived(editing ? allFans : allFans.filter((fan) => !fan.hidden));
+  let fans = $derived(inSection('Fans') ? filterCards(allFans, query, editing) : []);
+  let resultCount = $derived(temps.length + fans.length + metrics.length);
+  let hasHidden = $derived(
+    (inSection('Fans') && allFans.some((card) => card.hidden)) ||
+    (inSection('Temperatures') && allTemps.some((card) => card.hidden)) ||
+    (inSection('Metrics') && allMetrics.some((card) => card.hidden))
+  );
   let hiddenCount = $derived(
     allTemps.filter((sensor) => sensor.hidden).length +
     allFans.filter((fan) => fan.hidden).length +
     allMetrics.filter((metric) => metric.hidden).length
   );
 
+  let rankedTemps = $derived(allTemps.filter((sensor) => sensor.ranked && !sensor.hidden));
+  let visibleFans = $derived(allFans.filter((fan) => !fan.hidden));
   let stats = $derived(
     overview(
-      temps.filter((sensor) => sensor.ranked).map((sensor) => sensor.value),
-      fans.map((fan) => fan.duty),
+      rankedTemps.map((sensor) => sensor.value),
+      visibleFans.map((fan) => fan.duty),
       $warnings.length,
       state
     )
   );
   let unassigned = $derived(profile && inventory ? unassignedControls(inventory.controls, profile.assignments) : []);
-  let manualCount = $derived(fans.filter((fan) => fan.manual).length);
+  let manualCount = $derived(visibleFans.filter((fan) => fan.manual).length);
+  let reporting = $derived(visibleFans.filter((fan) => fan.duty !== null).length);
+  let hottest = $derived(stats.maxTemp === null ? null : rankedTemps.find((sensor) => sensor.value === stats.maxTemp));
 
   let draftValues = $derived.by(() => {
     const result = {};
@@ -245,6 +289,7 @@
 
   async function hold(id) {
     if (pending[id]) return;
+    error = '';
     pending = { ...pending, [id]: true };
     try {
       await setControl(id, draftValues[id]);
@@ -262,6 +307,7 @@
   }
 
   async function release(id) {
+    error = '';
     pending = { ...pending, [id]: true };
     try {
       await releaseControl(id);
@@ -276,47 +322,42 @@
     }
   }
 
-  let fansSection = $state();
-
-  function jumpToFans() {
-    if (!fansSection) return;
-    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    fansSection.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
-    fansSection.querySelector('h2')?.focus({ preventScroll: true });
-  }
-
   function openCurve(fan) {
-    if (!fan.curve) return;
-    openInGraph({ nodeId: nodeIdForCurveRef(fan.curve.id, profile.curves) });
+    const nodeId = fan.curve
+      ? nodeIdForCurveRef(fan.curve.id, profile.curves)
+      : controlNodeId(deviceOf(fan.id));
+    openInGraph({ nodeId });
   }
 </script>
 
 <main class="page dashboard">
-  <div class="overview">
+  <header class="overview">
     <div class="page-title">
-      <span class="eyebrow">Overview</span>
       <h1>Dashboard</h1>
-      <span class="headline" data-testid="dashboard-headline">{stats.headline}</span>
+      {#if state !== 'unavailable'}
+        <span class="headline" data-testid="dashboard-headline">{stats.headline}</span>
+      {/if}
       {#if note}<span class="status-line" data-testid={state === 'stale' ? 'stale-note' : 'connection-note'}>{note}</span>{/if}
     </div>
-    <button type="button" class="btn edit-toggle" class:primary={editing} data-testid="dashboard-edit" onclick={() => (editing = !editing)}>{editing ? 'Done' : hiddenCount > 0 ? `Edit · ${hiddenCount} hidden` : 'Edit'}</button>
-    <div class="stats">
-      <div class="stat"><span class="eyebrow">Hottest</span><span class="num mono temp">{#if stats.maxTemp === null}<span class="placeholder">–</span>{:else}{fmtTemp(stats.maxTemp)}<small> °C</small>{/if}</span></div>
-      <div class="stat"><span class="eyebrow">Fan duty avg</span><span class="num mono duty">{#if stats.avgDuty === null}<span class="placeholder">–</span>{:else}{fmtInt(stats.avgDuty)}<small> %</small>{/if}</span></div>
-      <div class="stat"><span class="eyebrow">Controls</span><span class="num mono">{#if inventory}{fans.length}<small> · {manualCount} manual</small>{:else}<span class="placeholder">–</span>{/if}</span></div>
-      <div class="stat"><span class="eyebrow">Warnings</span><span class="num mono" class:warn={$warnings.length > 0}>{$warnings.length}</span></div>
-    </div>
-  </div>
+    {#if inventory}
+      <button type="button" class="btn edit-toggle" class:primary={editing} aria-pressed={editing} data-testid="dashboard-edit" onclick={() => (editing = !editing)}>
+        <Icon name={editing ? 'check' : 'edit'} size={16} />
+        {editing ? 'Done' : 'Customize'}
+      </button>
+    {/if}
+  </header>
 
   {#if error}
-    <p class="error">{error}</p>
+    <p class="error" role="alert">{error}</p>
   {/if}
 
   {#if state === 'unavailable'}
-    <div class="unavailable" role="alert" data-testid="inventory-unavailable">
+    <div class="unavailable card" role="alert" data-testid="inventory-unavailable">
+      <span class="status-icon"><Icon name="offline" size={26} /></span>
       <h2>Inventory unavailable</h2>
-      <p class="muted">{inventoryError}</p>
-      <button type="button" class="btn primary" data-testid="inventory-retry" onclick={loadInventory}>Retry</button>
+      <p>Check that the Gale daemon is running and reachable from this browser.</p>
+      <button type="button" class="btn primary" data-testid="inventory-retry" onclick={loadInventory}>Retry connection</button>
+      <details><summary>Error details</summary>{inventoryError}</details>
     </div>
   {:else if !inventory}
     <section aria-busy="true" aria-label="Loading inventory">
@@ -326,127 +367,184 @@
       </div>
     </section>
   {:else}
-    <section>
-      <div class="section-head"><h2 class="section-title">Temperatures</h2><span class="hint">last 10 minutes</span>{#if fans.length > 0}<button type="button" class="jump-fans" data-testid="jump-fans" onclick={jumpToFans}>Jump to Fans ↓</button>{/if}</div>
-      <div class="temps">
-        {#if temps.length === 0}<p class="muted">Every sensor is hidden. Use Edit to bring some back.</p>{/if}
-        {#each temps as sensor (sensor.id)}
-          <div class="card temp-card" class:dimmed={sensor.hidden} data-card-id={sensor.id}>
-            <div class="temp-head"><span class="label">{sensor.label}</span><span class="device mono">{sensor.device}</span>{#if editing}<button type="button" class="btn hide-toggle" data-testid="card-hide" onclick={() => setHidden(sensor.id, !sensor.hidden)}>{sensor.hidden ? 'Show' : 'Hide'}</button>{/if}</div>
-            <div class="temp-value">
-              <span class="value mono" class:hot={sensor.hot}>{sensor.text}</span><span class="unit">{sensor.unit}</span>
-              {#if sensor.trend}<span class="trend" title={sensor.trendText}>{sensor.trend}</span>{/if}
-            </div>
-            {#if sensor.spark}
-              <svg viewBox="0 0 120 36" preserveAspectRatio="none" class="spark"><path d={sensor.spark} class:hot={sensor.hot} /></svg>
-            {:else}
-              <div class="no-spark mono">collecting history</div>
-            {/if}
-          </div>
-        {/each}
-      </div>
-    </section>
-
-    <section id="dashboard-fans" bind:this={fansSection}>
-      <div class="section-head"><h2 class="section-title" tabindex="-1">Fans</h2><span class="hint">where each control sits on its curve</span></div>
-      {#if unassigned.length > 0}
-        <div class="notice" data-testid="no-curve-notice">
-          <span>{unassigned.length === 1 ? '1 control has no curve' : `${unassigned.length} controls have no curve`} in this profile, so the daemon leaves {unassigned.length === 1 ? 'it' : 'them'} alone.</span>
-          <button type="button" class="btn" onclick={() => page.set('graph')}>Open Graph</button>
+    <div class="stats card">
+      <div class="stat temp">
+        <span class="stat-icon"><Icon name="temperature" size={21} /></span>
+        <div>
+          <span>Hottest sensor</span>
+          <strong>{fmtTemp(stats.maxTemp)}<small> °C</small></strong>
+          <span class="detail" title={hottest?.id}>{hottest?.label || 'No reading'}</span>
         </div>
-      {/if}
-      <div class="fans">
-        {#if fans.length === 0}<p class="muted">Every fan is hidden. Use Edit to bring some back.</p>{/if}
-        {#each fans as fan (fan.id)}
-          <div class="card control" class:dimmed={fan.hidden} data-card-id={fan.id}>
-            <div class="control-head">
-              <span class="spin-icon" class:spinning={fan.spinPeriod !== null} style:--spin-period="{fan.spinPeriod ?? 1}s" aria-hidden="true" data-testid="fan-icon" data-spinning={fan.spinPeriod !== null}>
-                {#if fan.isPump}
-                  <svg viewBox="0 0 24 24" width="22" height="22"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M12 12 L12 4.5 A7.5 7.5 0 0 1 18.5 8 Z M12 12 L18.5 16 A7.5 7.5 0 0 1 12 19.5 Z M12 12 L5.5 16 A7.5 7.5 0 0 1 5.5 8 Z" fill="currentColor" /><circle cx="12" cy="12" r="1.8" fill="var(--surface)" /></svg>
-                {:else}
-                  <svg viewBox="0 0 24 24" width="22" height="22"><path d="M12 12 C9 6 10 3 12 3 C14 3 15 6 12 12 Z M12 12 C18 9 21 10 21 12 C21 14 18 15 12 12 Z M12 12 C15 18 14 21 12 21 C10 21 9 18 12 12 Z M12 12 C6 15 3 14 3 12 C3 10 6 9 12 12 Z" fill="currentColor" /><circle cx="12" cy="12" r="2" fill="var(--surface)" /></svg>
-                {/if}
-              </span>
-              <div class="names">
-                <span class="label">{fan.label}</span>
-                <span class="meta"><span class="device mono">{fan.device}</span>{#if fan.fallback}<span class="badge pill fallback" title="Its curve has no input, so the fan runs at its fallback duty">! fallback</span>{/if}</span>
-              </div>
-              {#if editing}<button type="button" class="btn hide-toggle" data-testid="card-hide" onclick={() => setHidden(fan.id, !fan.hidden)}>{fan.hidden ? 'Show' : 'Hide'}</button>{/if}
-              {#if fan.manual}<span class="badge pill">manual</span>{/if}
-              <div class="readings">
-                <span class="duty-read mono" class:fallback={fan.fallback}>{fmtInt(fan.duty)}<small>%</small></span>
-                <span class="rpm-read"><span class="mono" class:missing={fan.rpmMissing}>{fan.rpmMissing ? 'no tach' : fmtInt(fan.rpm)}</span><span class="eyebrow">rpm</span></span>
-              </div>
-            </div>
-            {#if fan.chart}
-              <div class="chart">
-                <div class="chart-tags mono">
-                  <span class="chart-tag left">{fan.chart.sensor} {fan.chart.temp === null ? '' : `${fan.chart.reading.text}${fan.chart.reading.unit}`}</span>
-                  <span class="chart-tag right">{fan.chart.via || `${fan.curveName} · ${fan.curveKind}`}</span>
-                </div>
-                <div class="plot">
-                  <svg viewBox="0 0 {CHART_W} {CHART_H}" preserveAspectRatio="none">
-                    <path d={fan.chart.area} class="area" />
-                    <path d={fan.chart.line} class="line" vector-effect="non-scaling-stroke" />
-                    {#if fan.chart.showDot}
-                      <line x1={fan.chart.dotX} y1="0" x2={fan.chart.dotX} y2={CHART_H} class="live" vector-effect="non-scaling-stroke" />
-                    {/if}
-                  </svg>
-                  {#if fan.chart.showDot}
-                    <span class="live-dot" style:left="{fan.chart.dotLeft}%" style:top="{fan.chart.dotTop}%" aria-hidden="true"></span>
-                  {/if}
-                  <span class="axis-end start mono" aria-hidden="true">0</span>
-                  <span class="axis-end end mono" aria-hidden="true">{fan.chart.axisEnd}</span>
-                </div>
-              </div>
-            {:else}
-              <div class="chart empty mono">
-                {#if fan.curve}
-                  <span class="duty-ink">{fan.curveName}</span><span>{fan.curveKind}</span>{#if fan.input}<span class="faint">← {fan.input}</span>{/if}
-                {:else}
-                  <span class="faint">no curve assigned</span>
-                {/if}
-              </div>
-            {/if}
-            <div class="control-body">
-              {#if fan.manual}
-                <input
-                  type="range"
-                  min="0"
-                  max="100"
-                  value={draftValues[fan.id]}
-                  aria-label="{fan.label} duty"
-                  disabled={pending[fan.id]}
-                  oninput={(event) => setDraft(fan.id, event.target.value)}
-                  onchange={(event) => applyDraft(fan.id, event.target.value)}
-                />
-                <span class="draft mono">{draftValues[fan.id]}%</span>
-                <button type="button" class="btn release" disabled={pending[fan.id]} onclick={() => release(fan.id)}>Release</button>
-              {:else}
-                <button type="button" class="btn" data-testid="fan-manual" disabled={pending[fan.id]} onclick={() => hold(fan.id)}>Manual</button>
-              {/if}
-              <button type="button" class="btn" disabled={!fan.curve} onclick={() => openCurve(fan)}>Curve →</button>
-            </div>
-          </div>
+      </div>
+      <div class="stat duty">
+        <span class="stat-icon"><Icon name="fan" size={21} /></span>
+        <div>
+          <span>Average duty</span>
+          <strong>{fmtInt(stats.avgDuty)}<small> %</small></strong>
+          <span class="detail">{reporting === 1 ? '1 fan reporting' : `${reporting} fans reporting`}</span>
+        </div>
+      </div>
+      <div class="stat controls">
+        <span class="stat-icon"><Icon name="config" size={21} /></span>
+        <div>
+          <span>Fan controls</span>
+          <strong>{visibleFans.length}</strong>
+          <span class="detail">{known ? `${manualCount} manual` : 'Waiting for data'}</span>
+        </div>
+      </div>
+      <div class="stat" class:warn={$warnings.length > 0}>
+        <span class="stat-icon"><Icon name="warning" size={21} /></span>
+        <div>
+          <span>Warnings</span>
+          <strong>{$warnings.length}</strong>
+          <span class="detail">{$warnings.length ? 'Needs attention' : 'None reported'}</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="tools" bind:this={tools}>
+      <div class="filters" role="group" aria-label="Dashboard sections">
+        {#each ['All', 'Temperatures', 'Fans', 'Metrics'] as name}
+          {#if name !== 'Metrics' || allMetrics.length}
+            <button type="button" aria-pressed={section === name} onclick={() => selectSection(name)}>{name}</button>
+          {/if}
         {/each}
       </div>
-    </section>
+      <div class="search">
+        <Icon name="search" size={17} />
+        <input type="search" aria-label="Search dashboard" placeholder="Search devices…" bind:this={searchInput} bind:value={query} />
+        {#if query}
+          <button type="button" aria-label="Clear search" onclick={() => { query = ''; searchInput.focus(); }}><Icon name="close" size={16} /></button>
+        {/if}
+      </div>
+    </div>
 
-    {#if metrics.length > 0}
+    {#if editing}
+      <div class="notice">
+        <span>Hidden cards are excluded from the overview. Changes save automatically.</span>
+        <span>{hiddenCount} hidden</span>
+      </div>
+    {/if}
+
+    {#if !resultCount}
+      <div class="empty-results card" role="status">
+        {#if query.trim()}
+          <strong>No matches in {section === 'All' ? 'this dashboard' : section.toLowerCase()}</strong>
+          <button type="button" class="btn" onclick={clearFilters}>Clear filters</button>
+        {:else if hasHidden}
+          <strong>All cards in this view are hidden</strong>
+          <button type="button" class="btn" onclick={() => (editing = true)}>Show hidden cards</button>
+        {:else}
+          <strong>No {section === 'All' ? 'devices' : section.toLowerCase()} detected</strong>
+        {/if}
+      </div>
+    {/if}
+
+    {#if temps.length}
       <section>
-        <div class="section-head"><h2 class="section-title">Metrics</h2><span class="hint">last 10 minutes</span></div>
-        <div class="grid metrics">
+        <div class="section-head"><h2 class="section-title">Temperatures</h2><span class="count">{temps.length}</span><span class="hint">Last 10 min</span></div>
+        <div class="temps">
+          {#each temps as sensor (sensor.id)}
+            <SensorCard card={sensor} text={sensor.text} unit={sensor.unit} {editing} {saving} {setHidden} />
+          {/each}
+        </div>
+      </section>
+    {/if}
+
+    {#if fans.length}
+      <section id="dashboard-fans">
+        <div class="section-head"><h2 class="section-title">Fans</h2><span class="count">{fans.length}</span></div>
+        {#if unassigned.length > 0 && !query.trim()}
+          <div class="notice" data-testid="no-curve-notice">
+            <span>{unassigned.length === 1 ? '1 control has no curve' : `${unassigned.length} controls have no curve`} in this profile, so the daemon leaves {unassigned.length === 1 ? 'it' : 'them'} alone.</span>
+            <button type="button" class="btn" onclick={() => page.set('graph')}>Open Graph</button>
+          </div>
+        {/if}
+        <div class="fans">
+          {#each fans as fan (fan.id)}
+            <div class="card control" class:dimmed={fan.hidden} data-card-id={fan.id}>
+              <div class="control-head">
+                <span class="spin-icon" class:spinning={fan.spinPeriod !== null} style:--spin-period="{fan.spinPeriod ?? 1}s" aria-hidden="true" data-testid="fan-icon" data-spinning={fan.spinPeriod !== null}>
+                  {#if fan.isPump}
+                    <svg viewBox="0 0 24 24" width="22" height="22"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M12 12 L12 4.5 A7.5 7.5 0 0 1 18.5 8 Z M12 12 L18.5 16 A7.5 7.5 0 0 1 12 19.5 Z M12 12 L5.5 16 A7.5 7.5 0 0 1 5.5 8 Z" fill="currentColor" /><circle cx="12" cy="12" r="1.8" fill="var(--surface)" /></svg>
+                  {:else}
+                    <svg viewBox="0 0 24 24" width="22" height="22"><path d="M12 12 C9 6 10 3 12 3 C14 3 15 6 12 12 Z M12 12 C18 9 21 10 21 12 C21 14 18 15 12 12 Z M12 12 C15 18 14 21 12 21 C10 21 9 18 12 12 Z M12 12 C6 15 3 14 3 12 C3 10 6 9 12 12 Z" fill="currentColor" /><circle cx="12" cy="12" r="2" fill="var(--surface)" /></svg>
+                  {/if}
+                </span>
+                <div class="names">
+                  <span class="label">{fan.label}</span>
+                  <span class="meta"><span class="device mono" title={fan.id}>{fan.device}</span>{#if fan.manual}<span class="badge pill">manual</span>{/if}{#if fan.fallback}<span class="badge pill fallback" title="Its curve has no input, so the fan runs at its fallback duty">! fallback</span>{/if}</span>
+                </div>
+                {#if editing}<button type="button" class="btn hide-toggle" disabled={saving} data-testid="card-hide" onclick={() => setHidden(fan.id, !fan.hidden)}>{fan.hidden ? 'Show' : 'Hide'}</button>{/if}
+                <div class="readings">
+                  <span class="duty-read mono" class:fallback={fan.fallback}>{fmtInt(fan.duty)}<small>%</small></span>
+                  <span class="rpm-read"><span class="mono" class:missing={fan.rpmMissing}>{fan.rpmMissing ? 'no tach' : fmtInt(fan.rpm)}</span><span class="eyebrow">rpm</span></span>
+                </div>
+              </div>
+              {#if fan.chart}
+                <div class="chart">
+                  <div class="chart-tags mono">
+                    <span class="chart-tag left">{fan.chart.sensor} {fan.chart.temp === null ? '' : `${fan.chart.reading.text}${fan.chart.reading.unit}`}</span>
+                    <span class="chart-tag right">{fan.chart.via || `${fan.curveName} · ${fan.curveKind}`}</span>
+                  </div>
+                  <div class="plot">
+                    <svg viewBox="0 0 {CHART_W} {CHART_H}" preserveAspectRatio="none">
+                      <path d={fan.chart.area} class="area" />
+                      <path d={fan.chart.line} class="line" vector-effect="non-scaling-stroke" />
+                      {#if fan.chart.showDot}
+                        <line x1={fan.chart.dotX} y1="0" x2={fan.chart.dotX} y2={CHART_H} class="live" vector-effect="non-scaling-stroke" />
+                      {/if}
+                    </svg>
+                    {#if fan.chart.showDot}
+                      <span class="live-dot" style:left="{fan.chart.dotLeft}%" style:top="{fan.chart.dotTop}%" aria-hidden="true"></span>
+                    {/if}
+                    <span class="axis-end start mono" aria-hidden="true">0</span>
+                    <span class="axis-end end mono" aria-hidden="true">{fan.chart.axisEnd}</span>
+                  </div>
+                </div>
+              {:else}
+                <div class="chart empty mono">
+                  {#if fan.curve}
+                    <span class="duty-ink">{fan.curveName}</span><span>{fan.curveKind}</span>{#if fan.input}<span class="faint">← {fan.input}</span>{/if}
+                  {:else}
+                    <span class="faint">No curve assigned</span>
+                  {/if}
+                </div>
+              {/if}
+              <div class="control-body">
+                {#if fan.manual}
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    value={draftValues[fan.id]}
+                    aria-label="{fan.label} duty"
+                    disabled={pending[fan.id]}
+                    oninput={(event) => setDraft(fan.id, event.target.value)}
+                    onchange={(event) => applyDraft(fan.id, event.target.value)}
+                  />
+                  <span class="draft mono">{draftValues[fan.id]}%</span>
+                  <button type="button" class="btn release" disabled={pending[fan.id]} onclick={() => release(fan.id)}>Release</button>
+                {:else}
+                  <button type="button" class="btn" data-testid="fan-manual" title="Hold at {draftValues[fan.id]}% and adjust manually" disabled={pending[fan.id] || state !== 'loaded'} onclick={() => hold(fan.id)}>Manual</button>
+                {/if}
+                <button type="button" class="btn curve-action" onclick={() => openCurve(fan)}>
+                  {fan.curve ? 'Edit curve' : 'Assign curve'} <Icon name="arrow" size={15} />
+                </button>
+              </div>
+            </div>
+          {/each}
+        </div>
+      </section>
+    {/if}
+
+    {#if metrics.length}
+      <section>
+        <div class="section-head"><h2 class="section-title">Metrics</h2><span class="count">{metrics.length}</span><span class="hint">Last 10 min</span></div>
+        <div class="temps metrics">
           {#each metrics as metric (metric.id)}
             {@const reading = sensorDisplay(metric.value, metric.kind)}
-            <div class="card temp-card" class:dimmed={metric.hidden} data-card-id={metric.id}>
-              <div class="temp-head"><span class="label">{metric.label}</span><span class="device mono">{metric.device}</span>{#if editing}<button type="button" class="btn hide-toggle" data-testid="card-hide" onclick={() => setHidden(metric.id, !metric.hidden)}>{metric.hidden ? 'Show' : 'Hide'}</button>{/if}</div>
-              <div class="temp-value mono">{reading.text}<small>{reading.unit}</small></div>
-              {#if metric.spark}
-                <svg viewBox="0 0 120 36" preserveAspectRatio="none" class="spark"><path d={metric.spark} /></svg>
-              {:else}
-                <div class="no-spark mono">collecting history</div>
-              {/if}
-            </div>
+            <SensorCard card={metric} text={reading.text} unit={reading.unit} {editing} {saving} {setHidden} />
           {/each}
         </div>
       </section>
@@ -455,45 +553,197 @@
 </main>
 
 <style>
-  .status-line {
-    font-size: 0.75rem;
-    color: var(--muted);
+  .overview,
+  .tools,
+  .filters,
+  .search,
+  .edit-toggle,
+  .stat,
+  .stat-icon,
+  .status-icon,
+  .search button {
+    display: flex;
+    align-items: center;
+  }
+
+  .overview,
+  .tools {
+    justify-content: space-between;
+    gap: 0.75rem;
   }
 
   .headline {
-    font-size: 0.9375rem;
-    font-weight: 600;
+    color: var(--muted);
   }
 
-  .overview :global(.page-title) {
-    flex: 1 1 14rem;
+  .status-line {
+    color: var(--warn);
+    font-size: 0.8125rem;
+  }
+
+  .dashboard .btn {
+    min-height: 2.25rem;
+    padding: 0.5rem 0.75rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
+  }
+
+  .edit-toggle {
+    gap: 0.5rem;
+  }
+
+  .edit-toggle:not(.primary) {
+    color: var(--ink);
+    background: var(--surface);
+    border-color: var(--line2);
+  }
+
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    padding-block: 1.25rem;
+  }
+
+  .stat {
+    gap: 0.875rem;
+    padding-inline: clamp(1rem, 1.65vw, 2rem);
+    color: var(--muted);
+    font-size: 0.8125rem;
+    font-weight: 500;
+  }
+
+  .stat + .stat {
+    border-left: 1px solid var(--line);
+  }
+
+  .temp { --tone: var(--temp); }
+  .duty { --tone: var(--duty); }
+  .controls { --tone: var(--metric); }
+  .warn { --tone: var(--warn); }
+
+  .stat-icon,
+  .status-icon {
+    justify-content: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    flex: none;
+    color: var(--tone, var(--muted));
+    background: color-mix(in srgb, currentColor 11%, transparent);
+    border-radius: 0.75rem;
+  }
+
+  .stat > div {
     min-width: 0;
+    display: grid;
+    gap: 0.125rem;
   }
 
-  .jump-fans {
-    display: none;
-    margin-left: auto;
-    padding: 0.25rem 0;
-    border: none;
-    background: none;
-    color: var(--accent-text);
-    font-size: 0.75rem;
+  .stat strong {
+    font-size: 1.75rem;
+    letter-spacing: -0.04em;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.25;
     font-weight: 600;
   }
 
-  .placeholder {
-    color: var(--faint);
+  .warn strong { color: var(--warn); }
+
+  .stat small {
+    font-size: 1rem;
+    color: var(--muted);
+    letter-spacing: normal;
+    font-weight: 500;
   }
 
-  .unavailable {
+  .detail {
+    color: var(--faint);
+    font-size: 0.75rem;
+    font-weight: 400;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+  }
+
+  .tools {
+    flex-wrap: wrap;
+    margin-bottom: -0.25rem;
+  }
+
+  .filters {
+    border-bottom: 1px solid var(--line);
+    gap: 1.375rem;
+  }
+
+  .filters button,
+  .search button {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-weight: 500;
+    padding: 0;
+    min-height: 2.5rem;
+  }
+
+  .filters button {
+    margin-bottom: -1px;
+    border-bottom: 2px solid transparent;
+  }
+
+  .filters button:hover,
+  .search button:hover {
+    color: var(--ink);
+  }
+
+  .filters [aria-pressed='true'] {
+    color: var(--accent-text);
+    border-color: var(--accent);
+  }
+
+  .search {
+    width: 16rem;
+    background: var(--surface);
+    border: 1px solid var(--line2);
+    border-radius: var(--r);
+    padding-inline: 0.75rem;
+    gap: 0.5rem;
+    color: var(--muted);
+  }
+
+  .search:focus-within {
+    border-color: var(--focus);
+  }
+
+  .search input {
+    flex: 1;
+    min-width: 0;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--ink);
+    padding: 0;
+    height: 2.375rem;
+  }
+
+  .search input::placeholder { color: var(--faint); }
+  .search input::-webkit-search-cancel-button { display: none; }
+  .search button { min-height: 2.375rem; padding: 0 0.375rem; }
+
+  .unavailable,
+  .empty-results {
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
-    gap: 0.5rem;
-    padding: 1.25rem;
-    border: 1px solid var(--line);
-    border-radius: var(--r);
-    background: var(--surface);
+    align-items: center;
+    gap: 0.875rem;
+    padding: 3rem 1rem;
+    color: var(--muted);
+    text-align: center;
+  }
+
+  .status-icon {
+    --tone: var(--warn);
+    width: 3.25rem;
+    height: 3.25rem;
   }
 
   .unavailable h2,
@@ -501,137 +751,87 @@
     margin: 0;
   }
 
-  .skeleton {
-    background: var(--surface2);
-    animation: pulse 1.4s ease-in-out infinite;
+  .unavailable h2 {
+    font-size: 1.25rem;
+    color: var(--ink);
   }
 
-  @keyframes pulse {
-    50% {
-      opacity: 0.55;
-    }
+  .unavailable details {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    font-size: 0.8125rem;
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    .skeleton {
-      animation: none;
-    }
-  }
+  summary { cursor: pointer; }
 
   .notice {
-    display: flex;
-    align-items: center;
     justify-content: space-between;
-    gap: 0.75rem;
-    flex-wrap: wrap;
+    color: var(--muted);
+    margin: 0;
     padding: 0.625rem 0.875rem;
-    border: 1px solid var(--line2);
-    border-radius: var(--r);
-    background: var(--surface);
     font-size: 0.8125rem;
-    color: var(--muted);
-  }
-
-  .edit-toggle {
-    align-self: flex-end;
-  }
-
-  .hide-toggle {
-    margin-left: auto;
-    font-size: 0.6875rem;
-    padding: 2px 0.5rem;
-  }
-
-  .card.dimmed {
-    opacity: 0.45;
-  }
-
-  .overview {
-    display: flex;
-    align-items: flex-end;
-    gap: 1.5rem;
-    flex-wrap: wrap;
-  }
-
-  .stats {
-    margin-left: auto;
-    display: flex;
-    gap: 1.75rem;
-    flex-wrap: wrap;
-  }
-
-  .stat {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .num {
-    font-size: 1.25rem;
-    font-weight: var(--num-weight);
-  }
-
-  .num small {
-    font-size: 0.75rem;
-    color: var(--muted);
-  }
-
-  .num.temp {
-    color: var(--temp);
-  }
-
-  .num.duty {
-    color: var(--duty);
-  }
-
-  .num.warn {
-    color: var(--warn);
   }
 
   section {
     display: flex;
     flex-direction: column;
-    gap: 0.75rem;
+    gap: 0.875rem;
+  }
+
+  .section-head {
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .section-title {
+    color: var(--ink);
+    text-transform: none;
+    letter-spacing: -0.015em;
+    font-size: 1.125rem;
+  }
+
+  .count {
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+    background: var(--surface2);
+    padding: 0.125rem 0.4375rem;
+    border-radius: var(--r);
+  }
+
+  .hint {
+    margin-left: auto;
   }
 
   .temps {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(12.5rem, 1fr));
-    gap: 0.75rem;
+    grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+    gap: 0.875rem;
   }
 
-  .grid.metrics {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(14rem, 20rem));
-    gap: 0.75rem;
+  .metrics :global(.temp-card) {
+    --trace: var(--metric);
   }
 
-  .temp-card {
-    min-width: 0;
-    padding: 1rem 1rem 0.75rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.625rem;
-    min-height: 7.5rem;
+  .skeleton {
+    height: 7rem;
+    background: var(--surface2);
   }
 
-  .card:hover {
-    border-color: var(--line2);
+  .card.dimmed {
+    border-style: dashed;
+    background: var(--bg);
+    color: var(--muted);
   }
 
   .spin-icon {
     display: inline-flex;
     color: var(--muted);
-    margin-right: 0.5rem;
     flex: none;
   }
 
-  .spin-icon svg {
-    transform-origin: 50% 50%;
-  }
-
   .spin-icon.spinning {
-    color: var(--ink);
+    color: var(--duty);
   }
 
   .spin-icon.spinning svg {
@@ -639,101 +839,40 @@
   }
 
   @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
+    to { transform: rotate(360deg); }
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .spin-icon.spinning svg {
-      animation: none;
-    }
+    .spin-icon.spinning svg { animation: none; }
   }
 
-  .temp-head,
   .control-head {
     display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    gap: 0.5rem;
+    flex-wrap: wrap;
   }
 
   .label {
-    min-width: 0;
-    overflow-wrap: break-word;
+    overflow-wrap: anywhere;
     font-weight: 600;
-    font-size: 0.8125rem;
   }
 
   .device {
     min-width: 0;
-    font-size: 0.625rem;
-    color: var(--faint);
+    font-size: 0.6875rem;
+    color: var(--muted);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
-  .temp-value {
-    display: flex;
-    align-items: baseline;
-    gap: 0.25rem;
-  }
-
-  .value {
-    font-size: 1.875rem;
-    font-weight: var(--num-weight);
-    letter-spacing: -0.02em;
-  }
-
-  .value.hot {
-    color: var(--temp);
-  }
-
-  .unit {
-    font-size: 0.8125rem;
-    color: var(--muted);
-  }
-
-  .trend {
-    margin-left: auto;
-    font-size: 0.75rem;
-    color: var(--muted);
-  }
-
-  .spark {
-    width: 100%;
-    height: 2rem;
-    display: block;
-  }
-
-  .spark path {
-    fill: none;
-    stroke: var(--ink);
-    stroke-width: 1.5;
-    vector-effect: non-scaling-stroke;
-    stroke-linejoin: round;
-  }
-
-  .spark path.hot {
-    stroke: var(--temp);
-  }
-
-  .no-spark {
-    height: 2rem;
-    display: flex;
-    align-items: center;
-    font-size: 0.6875rem;
-    color: var(--faint);
-  }
-
   .fans {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(18.75rem, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
     gap: 0.75rem;
   }
 
   .control {
+    min-width: 0;
     padding: 1rem;
     display: flex;
     flex-direction: column;
@@ -746,6 +885,7 @@
   }
 
   .names {
+    flex: 1 1 6rem;
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -834,6 +974,7 @@
 
   .plot {
     position: relative;
+    background: repeating-linear-gradient(to top, var(--line) 0 1px, transparent 1px 25%);
   }
 
   .live-dot {
@@ -880,8 +1021,8 @@
     display: flex;
     justify-content: space-between;
     gap: 0.5rem;
-    padding: 0.25rem 0.5rem;
-    font-size: 0.625rem;
+    padding: 0.4375rem 0.5rem;
+    font-size: 0.6875rem;
     color: var(--muted);
     border-bottom: 1px solid var(--line);
   }
@@ -898,7 +1039,9 @@
   }
 
   .chart.empty {
-    height: 5.25rem;
+    min-height: 7.125rem;
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -915,16 +1058,27 @@
     color: var(--faint);
   }
 
+  .curve-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    margin-left: auto;
+    color: var(--accent-text);
+  }
+
   .control-body {
+    flex-wrap: wrap;
+    margin-top: auto;
     display: flex;
     align-items: center;
     gap: 0.625rem;
   }
 
   .control-body input[type='range'] {
-    flex: 1;
+    flex: 1 0 100%;
     margin: 0;
-    height: 0.25rem;
+    height: 2.25rem;
+    accent-color: var(--duty);
     min-width: 0;
   }
 
@@ -935,117 +1089,50 @@
     color: var(--muted);
   }
 
-  @media (max-width: 720px) {
-    .stats {
-      margin-left: 0;
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 0;
-      border: 1px solid var(--line);
-      border-radius: var(--r);
-      width: 100%;
-    }
 
+  @media (max-width: 1090px) {
     .stat {
-      padding: 0.75rem;
-      border-right: 1px solid var(--line);
-      border-bottom: 1px solid var(--line);
+      display: block;
     }
 
-    .stat:nth-child(2n) {
-      border-right: none;
-    }
-
-    .stat:nth-last-child(-n + 2) {
-      border-bottom: none;
-    }
-
-    .num {
-      font-size: 1.125rem;
-    }
-
-    .temps,
-    .grid.metrics {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 0.75rem;
-    }
-
-    .temp-card {
-      display: grid;
-      grid-template-columns: auto minmax(0, 1fr) auto;
-      grid-template-rows: auto auto auto;
-      align-items: center;
-      column-gap: 0.5rem;
-      row-gap: 0.125rem;
-      padding: 0.5rem 0.75rem;
-      min-height: 0;
-    }
-
-    .temp-card.skeleton {
-      min-height: 4.25rem;
-    }
-
-    .temp-head {
-      display: contents;
-    }
-
-    .temp-head .label {
-      grid-area: 1 / 1 / 2 / 4;
-      overflow: hidden;
-      white-space: nowrap;
-      text-overflow: ellipsis;
-      line-height: 1.25;
-    }
-
-    .temp-head .device {
-      grid-area: 3 / 1 / 4 / 3;
-      font-size: 0.625rem;
-      line-height: 1.2;
-    }
-
-    .temp-head .hide-toggle {
-      grid-area: 3 / 3;
-      min-height: 0;
-      padding: 0 0.5rem;
-      font-size: 0.6875rem;
-    }
-
-    .temp-value {
-      grid-area: 2 / 1;
-    }
-
-    .value {
-      font-size: 1.25rem;
-      line-height: 1.15;
-    }
-
-    .temp-card .spark {
-      grid-area: 2 / 2 / 3 / 4;
-      height: 1.25rem;
-    }
-
-    .temp-card .no-spark {
+    .stat-icon {
       display: none;
     }
 
-    .jump-fans {
-      display: inline-flex;
-      align-items: center;
-      align-self: center;
-      min-height: 2.75rem;
-      margin-block: -0.875rem;
+    .tools {
+      flex-direction: column-reverse;
+      align-items: stretch;
     }
 
-    .fans {
-      grid-template-columns: 1fr;
+    .search { width: 100%; }
+  }
+
+  @media (max-width: 720px) {
+    .dashboard {
+      padding-bottom: calc(6rem + env(safe-area-inset-bottom));
+      gap: 1.125rem;
     }
 
-    .control-body {
-      flex-wrap: wrap;
+    .headline { font-size: 0.8125rem; }
+    .dashboard .btn { min-height: 2.625rem; }
+    .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0; }
+    .stat { padding: 0.75rem; }
+    .stat:nth-child(odd) { border-left: 0; }
+    .stat:nth-child(n + 3) { border-top: 1px solid var(--line); }
+    .stat strong { font-size: 1.375rem; }
+    .stat small { font-size: 0.8125rem; }
+
+    .filters {
+      gap: 0.375rem;
+      justify-content: space-between;
+      font-size: 0.8125rem;
     }
 
-    .control-body input[type='range'] {
-      flex-basis: 100%;
-    }
+    .filters button { min-height: 2.75rem; }
+    .tools { gap: 0.375rem; margin: 0; scroll-margin-top: 0.75rem; }
+    .search input { height: 2.625rem; font-size: 1rem; }
+    .section-title { font-size: 1rem; }
+    .temps { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.625rem; }
+    .fans { grid-template-columns: minmax(0, 1fr); }
   }
 </style>

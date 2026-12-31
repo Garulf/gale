@@ -172,3 +172,13 @@ export function metricSensors(inventory) {
     .map((sensor) => ({ id: sensor.id, label: sensor.label, device: shortDevice(deviceOf(sensor.id)), kind: sensor.kind, unit: KIND_UNITS[sensor.kind] ?? '' }))
     .sort((a, b) => a.device.localeCompare(b.device) || a.label.localeCompare(b.label));
 }
+
+export function filterCards(cards, query, editing) {
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return cards.filter((card) => {
+    if (card.hidden && !editing) return false;
+    if (!terms.length) return true;
+    const text = [card.label, card.device, card.id, card.curveName, card.kind].join(' ').toLowerCase();
+    return terms.every((term) => text.includes(term));
+  });
+}
