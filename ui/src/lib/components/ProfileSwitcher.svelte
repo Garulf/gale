@@ -1,4 +1,5 @@
 <script>
+  import Icon from './Icon.svelte';
   import { tick } from 'svelte';
   import { snapshot } from '../store.js';
   import { daemonConfig, refreshConfig } from '../config.js';
@@ -125,7 +126,7 @@
     {:else}
       <span class="text"><span class="eyebrow">Profile</span><span class="name">{active || '…'}</span></span>
     {/if}
-    <span class="chev" aria-hidden="true">▾</span>
+    <span class="chev"><Icon name="chevron" size={15} /></span>
   </button>
   {#if open}
     <div class="menu">
@@ -190,7 +191,12 @@
     text-align: left;
   }
 
+  .compact {
+    min-width: 0;
+  }
+
   .compact .current {
+    max-width: 100%;
     width: auto;
     height: 2.25rem;
     padding: 0 0.75rem;
@@ -233,6 +239,7 @@
   }
 
   .chev {
+    display: flex;
     margin-left: auto;
     color: var(--muted);
     font-size: 0.6875rem;
@@ -256,7 +263,10 @@
   }
 
   .compact .menu {
-    left: auto;
+    position: fixed;
+    inset: 4rem 1rem auto;
+    max-height: calc(100dvh - 9rem);
+    overflow: auto;
   }
 
   .group {

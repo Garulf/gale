@@ -8,6 +8,7 @@
   import { unauthorized, saveApiKey } from './lib/auth.js';
   import { getVersion } from './lib/api.js';
   import './lib/sensorHistory.js';
+  import Icon from './lib/components/Icon.svelte';
   import ProfileSwitcher from './lib/components/ProfileSwitcher.svelte';
   import WarningsBanner from './lib/components/WarningsBanner.svelte';
   import Dashboard from './pages/Dashboard.svelte';
@@ -64,7 +65,7 @@
 </script>
 
 <div class="shell">
-  <nav class="sidebar">
+  <nav class="sidebar" aria-label="Main">
     <div class="brand">
       <img src={logo} alt="" class="logo" />
       <span class="wordmark">gale</span>
@@ -75,17 +76,24 @@
     <ProfileSwitcher />
     <div class="nav-gap"></div>
     {#each navItems as [key, label]}
-      <button type="button" class="nav-item" class:active={$page === key} onclick={() => page.set(key)}>
-        <span class="nav-dot"></span>{label}
+      <button type="button" class="nav-item" aria-current={$page === key ? 'page' : undefined} class:active={$page === key} onclick={() => page.set(key)}>
+        <Icon name={key} size={19} />{label}
       </button>
     {/each}
     <div class="sidebar-foot">
       <div class="health">
-        <div><span>daemon</span><span class="status" class:live={$connected}><span class="dot" class:live={$connected} class:reconnecting={!$connected}></span>{$connected ? 'live' : 'reconnecting'}</span></div>
-        <div><span>tick</span><span class="mono value">{tick}</span></div>
-        <div><span>bind</span><span class="mono value">{bind}</span></div>
+        <div><span>Daemon</span><span role="status" class="status" class:live={$connected}><span class="dot" class:live={$connected} class:reconnecting={!$connected}></span>{$connected ? 'Live' : $connectionLost ? 'Reconnecting' : 'Connecting'}</span></div>
+        <div><span>Tick</span><span class="mono value">{tick}</span></div>
+        <div><span>Bind</span><span class="mono value" title={bind}>{bind}</span></div>
       </div>
-      <button type="button" class="btn theme" onclick={toggleTheme}>{$theme === 'dark' ? '☾ Dark' : '☀ Light'}</button>
+      <div class="themes" role="group" aria-label="Theme">
+        {#each ['light', 'dark'] as option}
+          <button type="button" aria-pressed={$theme === option} onclick={() => theme.set(option)}>
+            <Icon name={option === 'dark' ? 'moon' : 'sun'} size={16} />
+            {option === 'dark' ? 'Dark' : 'Light'}
+          </button>
+        {/each}
+      </div>
     </div>
   </nav>
 
@@ -106,13 +114,13 @@
         </span>
       {/if}
       <button type="button" class="theme-icon" onclick={toggleTheme} aria-label={$theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}>
-        <span aria-hidden="true">{$theme === 'dark' ? '☾' : '☀'}</span>
+        <Icon name={$theme === 'dark' ? 'sun' : 'moon'} />
       </button>
     </header>
     {#if $unauthorized}
       <form class="key-form" onsubmit={(e) => { e.preventDefault(); submitKey(); }}>
         <span>This daemon requires an API key.</span>
-        <input type="password" placeholder="api key" bind:value={keyDraft} />
+        <input type="password" aria-label="API key" placeholder="API key" bind:value={keyDraft} />
         <button type="submit" class="btn primary">Save</button>
       </form>
     {/if}
@@ -120,10 +128,10 @@
     <Current />
   </div>
 
-  <nav class="tabbar">
+  <nav class="tabbar" aria-label="Main">
     {#each navItems as [key, label]}
-      <button type="button" class:active={$page === key} onclick={() => page.set(key)}>
-        <span class="nav-dot"></span>{label}
+      <button type="button" aria-current={$page === key ? 'page' : undefined} class:active={$page === key} onclick={() => page.set(key)}>
+        <Icon name={key} size={19} />{label}
       </button>
     {/each}
   </nav>
@@ -138,7 +146,8 @@
   }
 
   .sidebar {
-    width: 13.75rem;
+    width: 14.5rem;
+    overflow-y: auto;
     flex-shrink: 0;
     border-right: 1px solid var(--line);
     display: flex;
@@ -156,39 +165,40 @@
   }
 
   .logo {
-    width: 1.625rem;
-    height: 1.625rem;
+    width: 2.125rem;
+    height: 2.125rem;
     filter: hue-rotate(-170deg) saturate(1.3) brightness(1.15);
   }
 
   .wordmark {
-    font-weight: 800;
-    font-size: 1.0625rem;
-    letter-spacing: -0.02em;
+    font-weight: 700;
+    font-size: 1.4375rem;
+    letter-spacing: -0.045em;
   }
 
   .version {
     margin-left: auto;
-    font-size: 0.625rem;
+    font-size: 0.6875rem;
     color: var(--faint);
   }
 
   .nav-gap {
-    height: 0.875rem;
+    margin: 1rem 0;
+    border-top: 1px solid var(--line);
   }
 
   .nav-item {
     display: flex;
     align-items: center;
     gap: 0.625rem;
-    padding: 0.625rem 0.75rem;
+    padding: 0.75rem 0.875rem;
     border: none;
     border-radius: var(--r);
     background: none;
     color: var(--muted);
     text-align: left;
     font-weight: 500;
-    font-size: 0.8438rem;
+    font-size: 0.9375rem;
   }
 
   .nav-item:hover {
@@ -196,19 +206,9 @@
   }
 
   .nav-item.active {
-    background: var(--surface2);
-    color: var(--ink);
-  }
-
-  .nav-dot {
-    width: 0.375rem;
-    height: 0.375rem;
-    border-radius: 50%;
-    background: transparent;
-  }
-
-  .active .nav-dot {
-    background: var(--accent);
+    background: var(--tempbg);
+    color: var(--accent-text);
+    font-weight: 600;
   }
 
   .sidebar-foot {
@@ -220,10 +220,9 @@
 
   .health {
     padding: 0.75rem;
-    border: 1px solid var(--line);
-    border-radius: var(--r);
+    border-top: 1px solid var(--line);
     display: grid;
-    gap: 0.375rem;
+    gap: 0.625rem;
     font-size: 0.75rem;
   }
 
@@ -264,8 +263,32 @@
     animation: pulse 2s infinite;
   }
 
-  .theme {
+  .themes {
+    display: flex;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    padding: 3px;
+    border-radius: var(--r-lg);
+  }
+
+  .themes button {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
     padding: 0.5rem;
+    color: var(--muted);
+    background: none;
+    border: 0;
+    border-radius: var(--r);
+    font-size: 0.8125rem;
+  }
+
+  .themes button:hover,
+  .themes [aria-pressed='true'] {
+    background: var(--surface2);
+    color: var(--ink);
   }
 
   .main {
@@ -335,6 +358,7 @@
   }
 
   .key-form {
+    flex-wrap: wrap;
     display: flex;
     align-items: center;
     gap: 0.5rem;
@@ -345,6 +369,7 @@
   }
 
   .key-form input {
+    min-width: 0;
     background: var(--surface2);
     color: var(--ink);
     border: 1px solid var(--line);
@@ -365,6 +390,10 @@
       display: flex;
     }
 
+    .topbar .wordmark {
+      font-size: 1.125rem;
+    }
+
     .tabbar {
       position: fixed;
       left: 1rem;
@@ -372,7 +401,8 @@
       bottom: calc(0.75rem + env(safe-area-inset-bottom));
       display: grid;
       grid-template-columns: repeat(3, 1fr);
-      height: 3.25rem;
+      height: 3.625rem;
+      box-shadow: var(--shadow);
       border: 1px solid var(--line);
       border-radius: var(--r);
       background: var(--surface);
@@ -394,9 +424,19 @@
     }
 
     .tabbar button.active {
-      color: var(--ink);
+      color: var(--accent-text);
       font-weight: 600;
       border-bottom-color: var(--accent);
+    }
+  }
+  @media (max-width: 390px) {
+    .topbar {
+      gap: 0.375rem;
+      padding-inline: 0.75rem;
+    }
+
+    .topbar:has(.offline) .wordmark {
+      display: none;
     }
   }
 </style>

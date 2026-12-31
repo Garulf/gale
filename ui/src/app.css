@@ -1,23 +1,24 @@
 :root,
 :root[data-theme='dark'] {
-  --bg: #0c0e11;
-  --surface: #12151a;
-  --surface2: #181c22;
-  --line: #232830;
-  --line2: #2d333d;
-  --ink: #e8eaee;
-  --muted: #818b99;
-  --faint: #79828f;
-  --accent: #f59e0b;
-  --accent-ink: #0c0e11;
-  --accent-text: #f59e0b;
-  --focus: #f59e0b;
-  --temp: #f59e0b;
-  --duty: #22c55e;
-  --temp-stroke: #f59e0b;
-  --duty-stroke: #22c55e;
+  --bg: #0e1015;
+  --surface: #161920;
+  --surface2: #1d212a;
+  --line: #292e39;
+  --line2: #3d4553;
+  --ink: #f1f3f7;
+  --muted: #a3adbd;
+  --faint: #929daf;
+  --accent: #ffad42;
+  --accent-ink: #0e1015;
+  --accent-text: #ffad42;
+  --focus: #ffad42;
+  --temp: #ffad42;
+  --duty: #44d4a2;
+  --temp-stroke: #ffad42;
+  --duty-stroke: #44d4a2;
+  --metric: #a5afff;
   --warn: #fbbf24;
-  --warn-ink: #0c0e11;
+  --warn-ink: #0e1015;
   --danger: #f87171;
   --canvas: #0a0c0f;
   --grid: #1a1e25;
@@ -26,18 +27,18 @@
   --shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
   --glow: 0 0 0 1px rgba(245, 158, 11, 0.35), 0 0 24px rgba(245, 158, 11, 0.18);
   --tempbg: rgba(245, 158, 11, 0.12);
-  --dutybg: rgba(34, 197, 94, 0.12);
+  --dutybg: rgba(68, 212, 162, 0.12);
   --warnbg: rgba(251, 191, 36, 0.1);
-  --font: 'IBM Plex Sans', system-ui, sans-serif;
+  --font: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
   --mono: 'JetBrains Mono', ui-monospace, monospace;
-  --r: 4px;
-  --r-lg: 6px;
-  --card-bg: transparent;
+  --r: 7px;
+  --r-lg: 12px;
+  --card-bg: var(--surface);
   --card-border: var(--line);
   --node-bg: var(--node);
   --node-shadow: none;
   --num-weight: 500;
-  --title-weight: 600;
+  --title-weight: 650;
   --label-size: 0.6875rem;
   --label-tracking: 0.08em;
   --ease: cubic-bezier(0.2, 0, 0, 1);
@@ -46,11 +47,11 @@
 }
 
 :root[data-theme='light'] {
-  --bg: #f3f3f1;
+  --bg: #f4f6f9;
   --surface: #ffffff;
-  --surface2: #f7f7f5;
-  --line: #e3e3df;
-  --line2: #d3d3ce;
+  --surface2: #f0f3f7;
+  --line: #dce1e9;
+  --line2: #bec7d4;
   --ink: #15181d;
   --muted: #606977;
   --faint: #636b78;
@@ -60,8 +61,9 @@
   --focus: #9a4b00;
   --temp: #9a4b00;
   --temp-stroke: #b65a00;
-  --duty: #12743a;
-  --duty-stroke: #12803b;
+  --duty: #087456;
+  --duty-stroke: #087456;
+  --metric: #5555ac;
   --warn: #994500;
   --warn-ink: #ffffff;
   --danger: #b42318;
@@ -224,7 +226,8 @@ textarea,
 
 .page-title h1 {
   margin: 0;
-  font-size: 1.625rem;
+  letter-spacing: -0.035em;
+  font-size: 1.875rem;
   font-weight: var(--title-weight);
 }
 
@@ -247,13 +250,15 @@ textarea,
 .btn:hover:not(:disabled) {
   color: var(--ink);
   border-color: var(--line2);
+  background-color: var(--surface2);
 }
 
 .btn:disabled {
   opacity: 0.4;
 }
 
-.btn.primary {
+.btn.primary,
+.btn.primary:hover:not(:disabled) {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-ink);
@@ -356,7 +361,7 @@ textarea,
   }
 
   .page-title h1 {
-    font-size: 1.375rem;
+    font-size: 1.5rem;
   }
 }
 
