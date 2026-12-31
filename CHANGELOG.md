@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.0](https://github.com/Garulf/gale/compare/gale-v0.13.0...gale-v0.14.0) (2026-12-31)
+
+
+### Features
+
+* **ui:** find fans faster and inspect sensor history from the dashboard ([#60](https://github.com/Garulf/gale/issues/60)) ([549cc25](https://github.com/Garulf/gale/commit/549cc25912201e299c04b5f63f3f1efb5aceb547))
+
 ## [0.13.0](https://github.com/Garulf/gale/compare/gale-v0.12.0...gale-v0.13.0) (2026-12-28)
 
 
